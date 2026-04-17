@@ -1,0 +1,102 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function roomPath(roomId) {
+      return /databases/$(database)/documents/rooms/$(roomId);
+    }
+
+    function roomDoc(roomId) {
+      return get(roomPath(roomId)).data;
+    }
+
+    function isPlayer(roomId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid));
+    }
+
+    function isHost(roomId) {
+      return signedIn() && roomDoc(roomId).hostUid == request.auth.uid;
+    }
+
+    function lobbyOpen(roomId) {
+      return roomDoc(roomId).state == 'lobby';
+    }
+
+    function revealPhase(roomId) {
+      let d = roomDoc(roomId);
+      return d.gamePhase == 'reveal' || d.gamePhase == 'finished' || d.state == 'ended';
+    }
+
+    match /rooms/{roomId} {
+      // 允许读取「尚不存在的房间」文档，供创建房间时 getDoc 检查房间码是否占用。
+      // 允许任何已登录用户读取房间文档（用于加入房间前判断是否已开局，返回更友好的错误提示）。
+      // 仍然允许读取「尚不存在的房间」供创建房间时查重。
+      allow get: if signedIn() && (exists(roomPath(roomId)) || !exists(roomPath(roomId)));
+      allow list: if false;
+
+      allow create: if signedIn()
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.state == 'lobby';
+
+      allow update: if isHost(roomId);
+      allow delete: if isHost(roomId);
+
+      match /players/{playerId} {
+        allow read: if signedIn() && (isPlayer(roomId) || lobbyOpen(roomId));
+
+        allow create: if signedIn()
+          && (
+            (request.auth.uid == playerId)
+            || (isHost(roomId) && playerId.matches('^bot_[A-Za-z0-9_-]+$'))
+          )
+          && lobbyOpen(roomId);
+
+        allow update: if signedIn() && (
+          request.auth.uid == playerId
+          || (isHost(roomId) && playerId.matches('^bot_[A-Za-z0-9_-]+$'))
+        );
+
+        allow delete: if signedIn()
+          && (request.auth.uid == playerId || isHost(roomId));
+      }
+
+      match /assignments/{uid} {
+        allow read: if signedIn() && (
+          request.auth.uid == uid
+          || isHost(roomId)
+          || (isPlayer(roomId) && revealPhase(roomId))
+        );
+        allow create, update: if isHost(roomId);
+        allow delete: if isHost(roomId);
+      }
+
+      match /hostState/{docId} {
+        allow read, write: if isHost(roomId);
+      }
+
+      match /pendingIntent/{uid} {
+        allow read: if signedIn() && (request.auth.uid == uid || isHost(roomId));
+        allow create, update: if signedIn() && request.auth.uid == uid && isPlayer(roomId);
+        allow delete: if isHost(roomId);
+      }
+
+      match /private/{playerId} {
+        allow read: if signedIn() && request.auth.uid == playerId;
+        allow create, update: if signedIn()
+          && (request.auth.uid == playerId || isHost(roomId));
+        allow delete: if isHost(roomId);
+      }
+
+      match /votes/{voterUid} {
+        allow read: if signedIn() && isPlayer(roomId);
+        allow create, update: if signedIn() && request.auth.uid == voterUid && isPlayer(roomId);
+        allow delete: if isHost(roomId);
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+web/node_modules
+web/dist
+web/.env
+functions/node_modules
+functions/lib
+functions/.firebase
+.firebase
+.DS_Store
